@@ -1,0 +1,198 @@
+# ============================================================
+# nexbooks 0.3.1 for TOS 7 (#1065)
+# - Upstream: https://github.com/DerKezorm/nexbooks
+#   (AGPL-3.0, see upstream-LICENSE.txt; GitHub API agrees,
+#   LICENSE text itself settles it: standard AGPL-3.0 text,
+#   34,523 B, sha256
+#   0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0).
+# - Image: derkezorm/nexbooks:0.3.1 on Docker Hub (author
+#   namespace). Measured via the Hub + registry APIs on
+#   2026-12-22: amd64 99,607,155 B
+#   sha256:93843d0f60cc8e12b2fa0ccbeebeeddb1f4d6c75bb54039ff323a6e387b34cb4,
+#   arm64 99,999,421 B
+#   sha256:14604d42040a627857ce5621ed99fd524ac8011f4622aaa6a86eb7b9dd25f6b2;
+#   manifest index sha256:e6900d8471e0f2b6156fa0ffda41a715266b1ea7e6fdf104f5a6a013b9ea911a.
+#   Tag 0.3.1 matches GitHub release v0.3.1 (2026-12-20).
+#   The version tag 0.3.1 is pinned; latest is prohibited.
+#   NOTE: the README's quick-start uses ghcr.io/derkezorm/
+#   nexbooks:latest — GHCR is NOT used (Docker Hub is required).
+# - License: AGPL-3.0. No commercial carve-out / BSL / SSPL.
+# - Single container, one published port: Web UI + /api/v1 on
+#   8000 inside, 19680 on the NAS (the x-app-meta web port).
+#   Plain HTTP, no TLS. SQLite (WAL) in /data, no Redis /
+#   Postgres / broker. Frontend is served by FastAPI itself.
+# - Data: /data holds nexbooks.db (+ -wal/-shm), secret.key
+#   (mode 600, random at first start), logs/nexbooks.log,
+#   locales/, covers/, people/, backups/ (daily by default).
+#   /books is the library root (appdata subfolder; the user
+#   adds folders at/below /books as libraries in the web UI).
+#   /downloads is the optional download-program folder
+#   (appdata subfolder, empty by default; Acquire needs an
+#   operator-configured indexer + download program, see below).
+#   The books themselves stay plain files under /books and are
+#   NOT in /data or in the backup.
+# - Non-root: the image runs as root by default (no USER in
+#   the image config) but its stock entrypoint
+#   (docker/entrypoint.sh, set -e) is written for exactly this:
+#   started already non-root ("user:" in the compose file) it
+#   does NOTHING to fix and just execs "$@" — the chown /
+#   gosu / write-test steps live only in the root branch.
+#   This package runs it as uid 1000:1000 with the stock
+#   entrypoint, plus a thin inline wrapper that only adds the
+#   D18 probe (live-dir fallback when /data is not writable)
+#   and then execs the stock entrypoint. No capabilities are
+#   added (the upstream compose's cap_add CHOWN /
+#   DAC_READ_SEARCH / SETUID / SETGID exists only for the
+#   entrypoint's root branch, which this package never takes),
+#   no privileged, no host network, no docker.sock.
+#   PUID/PGID must be numbers and not 0 (entrypoint refuses
+#   PUID=0 / PGID=0 — nexbooks does not run as root).
+# - Auth (S4): there are NO fixed default credentials. First
+#   start generates a setup code (in memory, new at every
+#   start until set up) and writes it to the log; the first
+#   account created with that code becomes the operator.
+#   Second factor (TOTP) is required by default right after
+#   the password; passkeys work only under https/localhost.
+#   Sign-in is braked (5 failures -> 15 min per account,
+#   per-address brake). No NEXBOOKS_SETUP_TOKEN is set in
+#   compose (a literal secret would violate F10); the
+#   operator reads the code from the container log.
+#   Disclosed in all 26 langs.
+# - Acquire (fetching): OPTIONAL, off until configured.
+#   nexbooks ships with no indexers and no sources of books;
+#   the operator enters them in Settings, Acquisition.
+#   Without an indexer, search/wish/loading refuse
+#   (no_indexers / no_client). The upstream compose leaves
+#   the /downloads mount commented out; this package mounts
+#   an (empty) appdata folder there so the feature stays
+#   usable if the operator configures it. Tidying (rename /
+#   move of library files) is off by default.
+# - Telemetry / external calls (C8): NO telemetry SDK
+#   (no sentry/analytics/posthog anywhere in backend/app).
+#   BUT the catalogue sources are ON by default: when a user
+#   opens Discover, searches the catalogue, or matches a
+#   library, nexbooks asks Open Library, the German National
+#   Library, Apple Books charts, Wikidata/Wikimedia and the
+#   national libraries of FR/SE/NL/NO (title/author/ISBN
+#   only, never a file). Audible is OFF until the operator
+#   turns it on; Hardcover stays not-connected until the
+#   operator saves a token. The update check asks
+#   api.github.com only when somebody opens the about page
+#   (at most once a day, no data sent). SMTP/OIDC/Web Push /
+#   Kobo/KoSync/OPDS contact nothing until the operator or a
+#   user configures them. See research/terramaster-apps-1065.md
+#   section 6 for the full host table. Disclosed in .lang.
+# - /tmp is intentionally NOT bind-mounted: the image's own
+#   /tmp stays writable (SQLite large-sort spill) and is
+#   usable for the live-dir fallback.
+# - Healthcheck: the image ships one (curl
+#   http://127.0.0.1:8000/api/v1/health, interval 30s,
+#   timeout 5s, start-period 20s, retries 3). Compose repeats
+#   the same probe so verify can see it. /api/v1/health needs
+#   no auth and touches no DB (returns {"status":"ok"}).
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: derkezorm/nexbooks:0.3.1
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      - TZ=UTC
+      - PUID=1000
+      - PGID=1000
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+      - /Volume1/DockerAppData/__APP_ID__/books:/books
+      - /Volume1/DockerAppData/__APP_ID__/downloads:/downloads
+    ports:
+      - "19680:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/v1/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    # Inline entrypoint (boot-checked runtime text, see
+    # research/terramaster-apps-1065.md section 4).
+    # Runs as uid 1000. The stock ENTRYPOINT
+    # ["/entrypoint.sh"] already handles a non-root start
+    # (it execs "$@" immediately when id -u != 0), so this
+    # wrapper only adds: (a) the /data probe with a live-dir
+    # fallback for the D18 review-lab state (appdata created
+    # root-owned), (b) HOME pointed somewhere writable.
+    # It then execs the stock entrypoint with the image CMD
+    # spelled out (compose entrypoint replaces ENTRYPOINT,
+    # so "$@" would be empty here). The stock entrypoint
+    # appends --port 8000 itself when missing.
+    # In this block, $$ is a literal dollar (TOS interpolation).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        #!/bin/sh
+        # nexbooks 0.3.1 inline entrypoint.
+        # Stock order (docker/entrypoint.sh, set -e): validate
+        # PUID/PGID (numbers, not 0); if id -u != 0, exec "$@"
+        # at once (no chown, no gosu, no write test, no
+        # /proc read). The root branch (chown /data, gosu
+        # write test, gosu drop) is never taken here.
+        set -eu
+        export TZ=UTC
+        export PUID=1000
+        export PGID=1000
+        # DATA probe: the review lab creates appdata
+        # root-owned (D18 pattern), so fall back to a live dir
+        # under /tmp when /data is not writable. On a normal
+        # install /data is used.
+        if touch /data/.wprobe 2>/dev/null; then
+          rm -f /data/.wprobe
+          DATA=/data
+          LIVE=0
+        else
+          DATA=/tmp/nexbooks-live/data
+          LIVE=1
+          mkdir -p "$$DATA"
+          # Take in readable existing files first, so an
+          # upgrade keeps its database and key. cp -r (not -a)
+          # so ownership is not preserved: as uid 1000, cp -a
+          # would fail trying to chown to root. Re-add write
+          # permission right after (HabitTrove trap: a 555
+          # source would make the live dir read-only).
+          # secret.key is mode 600: when root-owned it is not
+          # readable and a new key is generated (known D18
+          # limit: sealed TOTP seeds fail closed then).
+          for f in nexbooks.db nexbooks.db-wal nexbooks.db-shm secret.key; do
+            if [ -r "/data/$$f" ] && [ ! -e "$$DATA/$$f" ]; then
+              cp -r "/data/$$f" "$$DATA/$$f" 2>/dev/null || true
+            fi
+          done
+          for d in covers people locales; do
+            if [ -d "/data/$$d" ] && [ ! -e "$$DATA/$$d" ]; then
+              cp -r "/data/$$d" "$$DATA/$$d" 2>/dev/null || true
+            fi
+          done
+          chmod -R u+w "$$DATA"
+          export NEXBOOKS_DATA_DIR="$$DATA"
+        fi
+        export DATA
+        # HOME must point somewhere writable: /home/nexbooks
+        # is the image user's home (uid 1000 owned) in normal
+        # mode; the live dir in live mode.
+        if [ "$$LIVE" = "1" ]; then
+          export HOME=/tmp/nexbooks-live
+        else
+          export HOME=/home/nexbooks
+        fi
+        # /books and /downloads need no probe: /books is read
+        # by default (tidying is off unless the operator turns
+        # it on) and /downloads is optional (Acquire refuses
+        # without a configured indexer / download program).
+        exec /entrypoint.sh uvicorn app.main:app --host 0.0.0.0 --workers 1 --no-proxy-headers --no-access-log --no-server-header
+x-app-meta:
+  web:
+    port: 19680
+    protocol: http
+
